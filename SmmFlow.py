@@ -8,7 +8,8 @@ import string
 import random
 import difflib
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Optional, List, Dict, Tuple
+from typing import TYPE_CHECKING, Optional, List, Dict, Tuple, Any
+from urllib.parse import urlparse
 
 import requests
 import telebot
@@ -34,7 +35,7 @@ localizer = Localizer()
 _ = localizer.translate
 
 NAME        = "SMMFlow"
-VERSION     = "1.0.0"
+VERSION     = "1.1.0"
 CREDITS     = "@DzhantDev"
 UUID        = "9349ba96-c7cc-444a-8465-c886260cd183"
 DESCRIPTION = "Автонакрутка для FunPay! Поддерживаемые сервисы: TwiBoost, OptSMM и любые SMM-панели со стандартным API"
@@ -51,9 +52,12 @@ ACTIVE_FILE    = f"{_BASE}/active.json"
 SETTINGS_FILE  = f"{_BASE}/settings.json"
 TEMPLATES_FILE = f"{_BASE}/templates.json"
 STATS_FILE     = f"{_BASE}/stats.json"
+UNCONFIRMED_FILE = f"{_BASE}/unconfirmed.json"
+KNOWN_SVC_FILE   = f"{_BASE}/known_services.json"
 
 DEFAULT_SETTINGS = {
     "notify_new_order": True,
+    "notify_order_done": True,
     "notify_error":     True,
     "notify_balance":   False,
     "auto_refund":      True,
@@ -66,125 +70,144 @@ _DIV = "━━━━━━━━━━━━━━"
 DEFAULT_TEMPLATES = {
     "ask_link": (
         "🆕 Новый заказ · #$funpay_id\n"
-        "👤 $service × $quantity\n"
-        "👤 $buyer\n\n"
+        f"{_DIV}\n"
+        "📦 $service × $quantity\n"
+        "👤 $buyer\n"
+        f"{_DIV}\n\n"
         "📎 Пришлите ссылку на объект накрутки\n"
         "(страница, пост, канал и т.д.)"
     ),
     "ask_answer": (
-        "🔢 Укажите номер варианта ответа\n\n"
-        "Эта услуга — опрос/голосование, и сервису накрутки нужно знать,\n"
-        "за какой именно вариант голосовать.\n\n"
+        "🔢 Нужен номер варианта ответа\n"
+        f"{_DIV}\n\n"
+        "Эта услуга — опрос/голосование. Сервису накрутки\n"
+        "нужно знать, за какой вариант голосовать.\n\n"
         "Пришлите цифрой номер варианта (например: 1)"
     ),
-    "ask_confirm": (
-        "📋 Детали заказа\n"
-        f"{_DIV}\n"
-        "Тип: $service\n"
-        "Количество: $quantity шт.\n"
-        "Ссылка: $link\n"
-        "Заказ: #$funpay_id\n"
+    "ask_comments": (
+        "💬 Пришлите комментарии\n"
         f"{_DIV}\n\n"
-        "Всё верно? Отправьте !да для запуска\n"
-        "или !нет для отмены и возврата средств."
+        "Нужно $quantity шт. — по одному комментарию в каждом\n"
+        "сообщении, один за другим.\n\n"
+        "Допишите все комментарии — их должно быть ровно столько,\n"
+        "сколько вы купили. Как только наберётся нужное количество,\n"
+        "я сразу пришлю их на подтверждение."
+    ),
+    "ask_confirm": (
+        "📋 Проверьте детали заказа\n"
+        f"{_DIV}\n"
+        "📦 Услуга: $service\n"
+        "🔢 Количество: $quantity шт.\n"
+        "🔗 Ссылка: $link\n"
+        "🆔 Заказ: #$funpay_id\n"
+        f"{_DIV}\n\n"
+        "Всё верно?\n"
+        "✅ !да — запустить заказ\n"
+        "❌ !нет — отменить и вернуть средства"
     ),
     "order_created": (
         "▶️ Заказ #$order_id запущен\n"
-        "👤 $service × $quantity\n"
-        "👤 $buyer · 🔗 $link\n\n"
-        "📊 Статус: !статус $order_id$refill_line\n"
-        "⏳ Выполнение — от пары минут до 48 часов."
+        f"{_DIV}\n"
+        "📦 $service × $quantity\n"
+        "👤 $buyer\n"
+        "🔗 $link\n"
+        f"{_DIV}\n\n"
+        "📊 Проверить статус: !статус $order_id$refill_line\n"
+        "⏳ Выполнение — от пары минут до 48 часов"
     ),
     "order_done": (
         "✅ Заказ #$order_id выполнен\n"
-        "👤 $service × $quantity\n"
-        "👤 $buyer\n\n"
+        f"{_DIV}\n"
+        "📦 $service × $quantity\n"
+        "👤 $buyer\n"
+        f"{_DIV}\n\n"
         "Пожалуйста, подтвердите получение на FunPay 🙏"
     ),
     "order_partial": (
         "⚠️ Заказ выполнен частично\n"
         f"{_DIV}\n"
-        "Тип: $service\n"
-        "Id: $order_id\n"
-        "Заказ: #$funpay_id\n"
-        "Остаток: $remains\n"
-        f"{_DIV}\n\n"
-        "Для повтора: !рефилл $order_id\n"
+        "📦 Услуга: $service\n"
+        "🆔 Id: $order_id\n"
+        "🆔 Заказ: #$funpay_id\n"
+        "📉 Остаток: $remains\n"
         f"{_DIV}\n"
         "SMMFlow"
     ),
     "order_cancelled": (
-        "❌ Заказ отменён сервисом\n"
+        "❌ Заказ отменён сервисом накрутки\n"
         f"{_DIV}\n"
-        "Id: $order_id\n"
-        "Заказ: #$funpay_id\n"
+        "🆔 Id: $order_id\n"
+        "🆔 Заказ: #$funpay_id\n"
         f"{_DIV}\n\n"
-        "Средства будут возвращены.\n"
+        "Средства будут возвращены в ближайшее время.\n"
         f"{_DIV}\n"
         "SMMFlow"
     ),
     "order_error": (
-        "❌ Не удалось создать заказ\n"
+        "🔴 Не удалось создать заказ\n"
         f"{_DIV}\n"
-        "Заказ: #$funpay_id\n"
+        "🆔 Заказ: #$funpay_id\n"
         f"{_DIV}\n\n"
         "Обратитесь к продавцу — средства будут возвращены.\n"
         f"{_DIV}\n"
         "SMMFlow"
     ),
     "wait_confirm": (
-        "⚪️ Для подтверждения отправьте !да\n"
-        "Для отмены и возврата средств — !нет\n"
-        "Или пришлите другую ссылку.\n"
+        "⚪️ Ждём подтверждения\n"
+        f"{_DIV}\n\n"
+        "✅ !да — подтвердить\n"
+        "❌ !нет — отменить и вернуть средства\n"
+        "🔄 Или пришлите другую ссылку\n"
         f"{_DIV}\n"
         "SMMFlow"
     ),
     "refill_ok": (
         "♻️ Рефилл запрошен\n"
         f"{_DIV}\n"
-        "Id: $order_id\n"
+        "🆔 Id: $order_id\n"
         f"{_DIV}\n\n"
         "Запрос отправлен, ожидайте выполнения.\n"
         f"{_DIV}\n"
         "SMMFlow"
     ),
     "refill_fail": (
-        "⚠️ Рефилл недоступен\n"
+        "⚠️ Рефилл сейчас недоступен\n"
         f"{_DIV}\n"
-        "Id: $order_id\n"
+        "🆔 Id: $order_id\n"
         f"{_DIV}\n\n"
-        "Для этого заказа рефилл сейчас невозможен.\n"
+        "Для этого заказа рефилл временно невозможен.\n"
+        "Попробуйте повторить запрос позже.\n"
         f"{_DIV}\n"
         "SMMFlow"
     ),
     "refill_unsupported": (
-        "ℹ️ Рефилл не предусмотрен\n"
+        "ℹ️ Рефилл не предусмотрен услугой\n"
         f"{_DIV}\n"
-        "Тип: $service\n"
-        "Id: $order_id\n"
+        "📦 Тип: $service\n"
+        "🆔 Id: $order_id\n"
         f"{_DIV}\n\n"
-        "Для этого вида услуги сервис накрутки не даёт гарантию\n"
-        "и не поддерживает рефилл — это особенность самой услуги,\n"
-        "а не ошибка. Попробовать позже смысла нет.\n"
+        "Сервис накрутки не даёт гарантию и не поддерживает\n"
+        "рефилл для этой услуги — это особенность самой услуги,\n"
+        "а не ошибка. Повторный запрос смысла не имеет.\n"
         f"{_DIV}\n"
         "SMMFlow"
     ),
     "status_reply": (
         "📊 Статус заказа\n"
         f"{_DIV}\n"
-        "Тип: $service\n"
-        "Количество: $quantity шт.\n"
-        "Id: $order_id\n"
-        "Заказ: #$funpay_id\n"
-        "Статус: $status\n"
-        "Остаток: $remains\n"
+        "📦 Услуга: $service\n"
+        "🔢 Количество: $quantity шт.\n"
+        "🆔 Id: $order_id\n"
+        "🆔 Заказ: #$funpay_id\n"
+        "📍 Статус: $status\n"
+        "📉 Остаток: $remains\n"
         f"{_DIV}\n"
         "SMMFlow"
     ),
     "order_cancelled_buyer": (
-        "❌ Заказ отменён\n"
+        "🚫 Заказ отменён\n"
         f"{_DIV}\n"
-        "Заказ: #$funpay_id\n"
+        "🆔 Заказ: #$funpay_id\n"
         f"{_DIV}\n\n"
         "Средства будут возвращены в течение нескольких минут.\n"
         f"{_DIV}\n"
@@ -195,6 +218,7 @@ DEFAULT_TEMPLATES = {
 TEMPLATE_LABELS = {
     "ask_link":            "📎 Запрос ссылки",
     "ask_answer":          "🔢 Запрос номера ответа (опросы)",
+    "ask_comments":        "💬 Запрос кастомных комментариев",
     "ask_confirm":         "📋 Подтверждение заказа",
     "order_created":       "🚀 Заказ создан",
     "order_done":          "✅ Заказ выполнен",
@@ -241,6 +265,34 @@ TYPE_META = {
     "poll":               {"emoji": "🗳️",  "ru": "Опросы"},
 }
 
+def _save_new_lot(tag: str, s: dict, chosen_type: str, needs_answer: bool, needs_custom_comments: bool) -> None:
+    services = load_services()
+    svc = services.get(tag)
+    if not svc:
+        return
+    svc.setdefault("lots", []).append({
+        "service_id":            s["service"],
+        "type":                  chosen_type,
+        "name":                  s["name"],
+        "min":                   s["min"],
+        "max":                   s["max"],
+        "max_order":             None,
+        "rate":                  str(s["rate"]),
+        "refill":                s.get("refill", False),
+        "cancel":                s.get("cancel", False),
+        "category":              s.get("category", ""),
+        "platform":              extract_platform(s.get("category", "")),
+        "currency":              svc.get("currency", "USD"),
+        "needs_answer":          needs_answer,
+        "needs_custom_comments": needs_custom_comments,
+        "chk_rate":              str(s["rate"]),
+        "chk_name":              s["name"],
+        "chk_min":               s["min"],
+        "chk_max":               s["max"],
+        "chk_missing":           False,
+    })
+    save_services(services)
+
 def type_label(t: str) -> str:
     m = TYPE_META.get(t)
     if not m:
@@ -248,7 +300,6 @@ def type_label(t: str) -> str:
     return f"{m.get('emoji','🏷')} {m.get('ru', t)}"
 
 def register_custom_type(label: str) -> str:
-    """Сохраняет пользовательскую категорию и возвращает её ключ (slug)."""
     slug = re.sub(r"[^a-z0-9]+", "_", label.strip().lower()).strip("_")[:24]
     if not slug:
         slug = "custom_" + "".join(random.choices(string.ascii_lowercase + string.digits, k=5))
@@ -366,7 +417,6 @@ def save_services(data: dict) -> None:
     _write(SERVICES_FILE, to_write)
 
 def load_lots() -> dict:
-    """Лоты FunPay, привязанные к услугам. Ключ — lot_id (ID лота на FunPay)."""
     return _read(LOTS_FILE, {})
 
 def save_lots(data: dict) -> None:
@@ -377,6 +427,18 @@ def load_pending() -> list:
 
 def save_pending(data: list) -> None:
     _write(PENDING_FILE, data)
+
+def load_unconfirmed() -> dict:
+    return _read(UNCONFIRMED_FILE, {})
+
+def save_unconfirmed(data: dict) -> None:
+    _write(UNCONFIRMED_FILE, data)
+
+def load_known_services() -> dict:
+    return _read(KNOWN_SVC_FILE, {})
+
+def save_known_services(data: dict) -> None:
+    _write(KNOWN_SVC_FILE, data)
 
 def load_active() -> dict:
     return _read(ACTIVE_FILE, {})
@@ -402,20 +464,38 @@ def load_templates() -> dict:
 def save_templates(data: dict) -> None:
     _write(TEMPLATES_FILE, data)
 
+STATS_HISTORY_LIMIT = 300
+STATS_DAILY_LIMIT   = 400
+
 def load_stats() -> dict:
-    return _read(STATS_FILE, {
-        "total_orders": 0,
-        "completed":    0,
-        "cancelled":    0,
-        "partial":      0,
-        "errors":       0,
-        "total_rub":    0.0,
-        "by_type":      {},
-        "daily":        {},
+    s = _read(STATS_FILE, {
+        "total_orders":  0,
+        "completed":     0,
+        "cancelled":     0,
+        "partial":       0,
+        "errors":        0,
+        "total_rub":     0.0,
+        "total_profit":  0.0,
+        "by_type":       {},
+        "daily":         {},
+        "daily_earned":  {},
+        "daily_profit":  {},
+        "history":       [],
     })
+    s.setdefault("total_profit", 0.0)
+    s.setdefault("daily_earned", {})
+    s.setdefault("daily_profit", {})
+    s.setdefault("history", [])
+    return s
 
 def save_stats(data: dict) -> None:
     _write(STATS_FILE, data)
+
+def _prune_daily_dict(d: dict) -> dict:
+    if len(d) <= STATS_DAILY_LIMIT:
+        return d
+    cutoff = (datetime.now() - timedelta(days=STATS_DAILY_LIMIT)).strftime("%Y-%m-%d")
+    return {k: v for k, v in d.items() if k >= cutoff}
 
 def stats_add_order(price_rub: float, svc_type: str) -> None:
     s = load_stats()
@@ -427,6 +507,116 @@ def stats_add_order(price_rub: float, svc_type: str) -> None:
     s.setdefault("daily", {})
     s["daily"][today] = s["daily"].get(today, 0) + 1
     save_stats(s)
+
+def stats_record_order_created(smm_id: str, funpay_id: str, buyer: str, svc_type: str,
+                                svc_label: str, earned: float, spent: float, profit: float) -> None:
+    s = load_stats()
+    today = datetime.now().strftime("%Y-%m-%d")
+
+    daily_earned = s.setdefault("daily_earned", {})
+    daily_earned[today] = round(daily_earned.get(today, 0.0) + earned, 4)
+    s["daily_earned"] = _prune_daily_dict(daily_earned)
+
+    history = s.setdefault("history", [])
+    history.append({
+        "smm_id":     str(smm_id),
+        "funpay_id":  str(funpay_id),
+        "buyer":      buyer,
+        "type":       svc_type,
+        "label":      svc_label,
+        "earned":     round(earned, 2),
+        "spent":      round(spent, 2),
+        "profit":     round(profit, 2),
+        "profit_applied": False,
+        "status":     "pending",
+        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    })
+    if len(history) > STATS_HISTORY_LIMIT:
+        history = history[-STATS_HISTORY_LIMIT:]
+    s["history"] = history
+
+    save_stats(s)
+
+def _apply_profit(s: dict, entry: dict, new_profit: float) -> None:
+    applied_before = entry.get("profit", 0.0) if entry.get("profit_applied") else 0.0
+    delta = round(new_profit - applied_before, 4)
+    entry["profit"] = round(new_profit, 4)
+    entry["profit_applied"] = True
+    if delta:
+        today = datetime.now().strftime("%Y-%m-%d")
+        s["total_profit"] = round(s.get("total_profit", 0.0) + delta, 4)
+        daily_profit = s.setdefault("daily_profit", {})
+        daily_profit[today] = round(daily_profit.get(today, 0.0) + delta, 4)
+        s["daily_profit"] = _prune_daily_dict(daily_profit)
+
+def stats_confirm_order(smm_id: str) -> bool:
+    s = load_stats()
+    history = s.setdefault("history", [])
+    for entry in reversed(history):
+        if entry.get("smm_id") == str(smm_id):
+            if entry.get("profit_applied"):
+                return False
+            entry["status"] = "completed"
+            s["completed"] = s.get("completed", 0) + 1
+            _apply_profit(s, entry, entry.get("profit", 0.0))
+            save_stats(s)
+            return True
+    return False
+
+def stats_finalize_order(smm_id: str, status: str, ordered: Optional[float] = None,
+                          remains: Optional[Any] = None) -> None:
+    status = (status or "").lower()
+    if "complet" in status:
+        norm = "completed"
+    elif "cancel" in status or "fail" in status or "refund" in status:
+        norm = "cancelled"
+    elif "partial" in status:
+        norm = "partial"
+    else:
+        norm = status
+
+    s = load_stats()
+    if norm == "cancelled":
+        s["cancelled"] = s.get("cancelled", 0) + 1
+    elif norm == "partial":
+        s["partial"] = s.get("partial", 0) + 1
+
+    history = s.setdefault("history", [])
+    for entry in reversed(history):
+        if entry.get("smm_id") == str(smm_id):
+            entry["status"] = norm
+            new_profit = None
+
+            if norm == "cancelled":
+                new_profit = round(-entry.get("spent", 0.0), 4)
+
+            elif norm == "partial":
+                spent  = entry.get("spent", 0.0)
+                earned = entry.get("earned", 0.0)
+                try:
+                    ordered_f = float(ordered) if ordered is not None else None
+                    remains_f = float(remains) if remains is not None else None
+                except (TypeError, ValueError):
+                    ordered_f = remains_f = None
+
+                if ordered_f and ordered_f > 0 and remains_f is not None:
+                    delivered_ratio = max(0.0, min(1.0, (ordered_f - remains_f) / ordered_f))
+                    prorated_spent = round(spent * delivered_ratio, 4)
+                    new_profit = round(earned - prorated_spent, 4)
+                    entry["spent"] = prorated_spent
+                    entry["delivered_ratio"] = round(delivered_ratio, 4)
+                else:
+                    logger.warning(
+                        f"[SMMFlow] stats_finalize_order: не удалось пересчитать "
+                        f"прибыль по частичному заказу {smm_id} (нет ordered/remains)"
+                    )
+
+            if new_profit is not None:
+                _apply_profit(s, entry, new_profit)
+            break
+
+    save_stats(s)
+
 
 def stats_update_status(status: str) -> None:
     s = load_stats()
@@ -442,6 +632,22 @@ def stats_add_error() -> None:
     s = load_stats()
     s["errors"] = s.get("errors", 0) + 1
     save_stats(s)
+
+def stats_profit_for_range(days: Optional[int]) -> float:
+    s = load_stats()
+    if days is None:
+        return round(s.get("total_profit", 0.0), 2)
+    cutoff = (datetime.now() - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+    daily_profit = s.get("daily_profit", {})
+    return round(sum(v for d, v in daily_profit.items() if d >= cutoff), 2)
+
+def stats_earned_for_range(days: Optional[int]) -> float:
+    s = load_stats()
+    if days is None:
+        return round(s.get("total_rub", 0.0), 2)
+    cutoff = (datetime.now() - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+    daily_earned = s.get("daily_earned", {})
+    return round(sum(v for d, v in daily_earned.items() if d >= cutoff), 2)
 
 def gen_tag(platform: str = "") -> str:
     services = load_services()
@@ -472,7 +678,6 @@ def get_service_by_tag(tag: str) -> Optional[dict]:
     return load_services().get(tag)
 
 def extract_lot_id(text: str) -> Optional[str]:
-    """Достаёт ID лота из ссылки на FunPay."""
     m = re.search(r"[?&]id=(\d+)", text)
     if m:
         return m.group(1)
@@ -483,7 +688,6 @@ def extract_lot_id(text: str) -> Optional[str]:
     return m.group(1) if m else None
 
 def fetch_lot_info(c: Cardinal, lot_id: str) -> Optional[dict]:
-    """Получает категорию, описание и краткое описание (название) лота через FunPayAPI."""
     try:
         fields = c.account.get_lot_fields(lot_id)
     except Exception as e:
@@ -530,10 +734,6 @@ def fetch_lot_info(c: Cardinal, lot_id: str) -> Optional[dict]:
 _lot_toggle_lock = threading.Lock()
 
 def toggle_funpay_lot(c: Cardinal, lot_id: str, enable: bool) -> bool:
-    """Реально включает/выключает лот на FunPay (меняет active в карточке лота).
-    Старая версия плагина только флипала внутренний флаг 'enabled' в lots.json,
-    из-за чего лот оставался виден и доступен для покупки на FunPay даже
-    после 'выключения' в SMM-Flow."""
     with _lot_toggle_lock:
         try:
             lf = c.account.get_lot_fields(int(lot_id))
@@ -547,7 +747,6 @@ def toggle_funpay_lot(c: Cardinal, lot_id: str, enable: bool) -> bool:
             return False
 
 def get_funpay_lot_active(c: Cardinal, lot_id: str) -> Optional[bool]:
-    """Возвращает текущий статус лота (активен/неактивен) на FunPay, либо None если не удалось получить."""
     try:
         lf = c.account.get_lot_fields(int(lot_id))
         return bool(lf.active)
@@ -556,17 +755,6 @@ def get_funpay_lot_active(c: Cardinal, lot_id: str) -> Optional[bool]:
         return None
 
 def _get_lot_detailed_description(c: Cardinal, lot_id: str):
-    """
-    Получает объект полей лота и текст подробного описания через FunPayAPI.
-
-    ВАЖНО: писать подробное описание нужно строго через атрибуты
-    lf.description_ru / lf.description_en, а не через lf.fields напрямую —
-    иначе save_lot() откатит правку обратно (renew_fields() пересобирает
-    lf.fields из этих атрибутов, а не наоборот).
-
-    Возвращает (lot_fields, lang, desc_text), где lang — 'ru' или 'en'
-    (какое из полей фактически используется), либо (None, None, "") при ошибке.
-    """
     try:
         lf = c.account.get_lot_fields(int(lot_id))
     except Exception as e:
@@ -583,14 +771,6 @@ def _get_lot_detailed_description(c: Cardinal, lot_id: str):
     return lf, "ru", ""
 
 def _auto_write_match_tag(c: Cardinal, lot_id: str, match_tag: str) -> Tuple[bool, str]:
-    """
-    Дописывает #тег лота в конец подробного описания лота на FunPay через API,
-    если его там ещё нет. Используется автоматически при привязке нового
-    лота, а также вручную кнопкой «🏷 Авто ID» — для лотов, привязанных
-    ещё до появления этой системы.
-
-    Возвращает (ok, message).
-    """
     if not match_tag:
         return False, "Не удалось определить тег для лота"
     try:
@@ -619,12 +799,14 @@ def _similarity(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, a, b).ratio()
 
 def _norm_desc(s: Optional[str]) -> str:
-    """Нормализует текст описания для сравнения (регистр, пробелы)."""
     return re.sub(r"\s+", " ", (s or "").strip().lower())
 
 MATCH_MIN_SIMILARITY = 0.5
 
 _TAG_RE = re.compile(r"#([a-z0-9]{5,12})", re.IGNORECASE)
+
+_YES_WORDS = {"!да", "!yes", "да", "yes", "ага", "угу", "ok", "окей", "ок"}
+_NO_WORDS  = {"!нет", "!no", "нет", "no", "не", "неа"}
 TAG_PREFIX = "sf"
 TAG_RANDOM_LEN = 6
 
@@ -636,9 +818,6 @@ def _gen_match_tag(existing: set) -> str:
             return tag
 
 def _ensure_match_tags() -> dict:
-    """Гарантирует, что у каждого привязанного лота есть свой #тег.
-    Лотам, привязанным ещё до появления этой системы, тег генерируется
-    и сохраняется автоматически при первом же обращении."""
     lots = load_lots()
     existing = {e["match_tag"] for e in lots.values() if e.get("match_tag")}
     changed = False
@@ -653,19 +832,6 @@ def _ensure_match_tags() -> dict:
     return lots
 
 def match_saved_lot(full_order) -> Optional[dict]:
-    """
-    Определяет, какой привязанный лот SMM-Flow соответствует заказу.
-
-    Основной способ — по #тегу лота, найденному в тексте заказа (см. блок
-    "#ТЕГИ" выше). Это надёжно на 100%, т.к. тег уникален для каждого лота
-    и не зависит ни от категории, ни от совпадения описаний, ни от ID
-    заказа (ID заказа в определении вообще не участвует и игнорируется).
-
-    Если тег в тексте не найден (лот привязан до обновления и продавец ещё
-    не вставил тег в описание на FunPay) — используется резервное
-    сопоставление по категории + похожести описания, как раньше, но это
-    временный вариант: рекомендуется добавить тег в описание каждого лота.
-    """
     lots = _ensure_match_tags()
     lots = {lid: e for lid, e in lots.items() if e.get("enabled", True)}
     if not lots:
@@ -833,12 +999,6 @@ _TEMPLATE_VAR_DEFAULTS = {
 }
 
 def render_template(key: str, **kwargs) -> str:
-    """Подставляет переменные $var в шаблон.
-
-    Если какое-то значение не передали (или передали пустую строку) —
-    подставляется «—», чтобы в чате покупателю никогда не показывался
-    "сырой" $плейсхолдер и не было пустых строк вида "Заказ: #".
-    """
     tpl = load_templates().get(key, DEFAULT_TEMPLATES.get(key, ""))
     values = dict(_TEMPLATE_VAR_DEFAULTS)
     for k, v in kwargs.items():
@@ -857,10 +1017,14 @@ PROVIDERS = {
 def provider_label(pid: str) -> str:
     return PROVIDERS.get(pid, {}).get("name", pid or "TwiBoost")
 
+def site_from_url(url: str) -> str:
+    try:
+        netloc = urlparse(url).netloc
+        return netloc or (url or "")
+    except Exception:
+        return url or ""
+
 class SmmPanelApi:
-    """Универсальный клиент для панелей накрутки со стандартным API v2.
-    base_url задаёт конкретную панель (TwiBoost/OptSMM/другая) — по умолчанию
-    TwiBoost, чтобы не ломать аккаунты, сохранённые до мультипровайдера."""
 
     @staticmethod
     def _get(api_key: str, params: dict, base_url: str = TWIBOOST_API_URL) -> dict:
@@ -903,7 +1067,8 @@ class SmmPanelApi:
 
     @staticmethod
     def create_order(api_key: str, service_id: int, link: str, quantity: int,
-                      base_url: str = TWIBOOST_API_URL, answer_number: Optional[str] = None) -> Optional[str]:
+                      base_url: str = TWIBOOST_API_URL, answer_number: Optional[str] = None,
+                      comments: Optional[List[str]] = None) -> Optional[str]:
         params = {
             "action":   "add",
             "service":  service_id,
@@ -912,6 +1077,9 @@ class SmmPanelApi:
         }
         if answer_number not in (None, ""):
             params["answer_number"] = answer_number
+        if comments:
+
+            params["comments"] = "\n".join(comments)
         data = SmmPanelApi._post(api_key, params, base_url)
         if "order" in data:
             return str(data["order"])
@@ -995,6 +1163,7 @@ def bind_to_new_order(c: Cardinal, e: NewOrderEvent) -> None:
             "funpay_id":  str(order.id),
             "buyer":      buyer,
             "tag":        tag,
+            "svc_idx":    idx,
             "lot":        matched_lot,
             "api_key":    service["key"],
             "api_url":    service.get("url", TWIBOOST_API_URL),
@@ -1015,10 +1184,6 @@ def bind_to_new_order(c: Cardinal, e: NewOrderEvent) -> None:
 
         logger.info(f"[SMMFlow] Новый заказ {order.id} от {buyer} (@{tag})")
 
-                                                                            
-                                                                             
-                                                                         
-                                                                               
         def _send_greeting():
             try:
                 chat = c.account.get_chat_by_name(buyer, make_request=True)
@@ -1051,13 +1216,62 @@ def bind_to_new_order(c: Cardinal, e: NewOrderEvent) -> None:
         settings = load_settings()
         if settings.get("notify_new_order"):
             _notify_tg(c,
-                f"🆕 Новый заказ · {price_rub} {order.currency}\n"
-                f"{type_label(matched_lot['type'])} {matched_lot['name']} × {qty}\n"
-                f"👤 {buyer}"
+                f"🛒 Заказ на FunPay · {format_price_rub(price_rub)} {order.currency}\n"
+                f"📦 {type_label(matched_lot['type'])} {matched_lot['name']} × {qty}\n"
+                f"👤 {buyer}\n"
+                f"⏳ Ждём ссылку от покупателя…"
             )
 
     except Exception as ex:
         logger.error(f"[SMMFlow] bind_to_new_order: {ex}")
+
+def bind_to_order_status_changed(c: Cardinal, e: OrderStatusChangedEvent) -> None:
+    if OrderStatuses is None:
+        return
+    order = e.order
+    funpay_id = str(order.id)
+
+    if order.status == OrderStatuses.CLOSED:
+        data = load_unconfirmed()
+        if funpay_id in data:
+            record = data.pop(funpay_id)
+            save_unconfirmed(data)
+            smm_id = _resolve_smm_id_by_funpay(funpay_id, record)
+            if smm_id:
+                stats_confirm_order(smm_id)
+        return
+
+    if order.status != OrderStatuses.REFUNDED:
+        return
+
+    with _self_refunded_lock:
+        if funpay_id in _self_refunded_ids:
+            _self_refunded_ids.discard(funpay_id)
+            return
+
+    smm_id = None
+    active = load_active()
+    for sid, entry in list(active.items()):
+        if entry.get("funpay_id") == funpay_id:
+            smm_id = entry.get("root_smm_id", sid)
+            active.pop(sid, None)
+            save_active(active)
+            break
+
+    data = load_unconfirmed()
+    record = data.pop(funpay_id, None)
+    if record is not None:
+        save_unconfirmed(data)
+        if smm_id is None:
+            smm_id = _resolve_smm_id_by_funpay(funpay_id, record)
+
+    if smm_id is None:
+        smm_id = _resolve_smm_id_by_funpay(funpay_id, None)
+
+    if smm_id is None:
+        return
+
+    stats_finalize_order(smm_id, "cancelled")
 
 def bind_to_new_message(c: Cardinal, e: NewMessageEvent) -> None:
     msg  = e.message
@@ -1067,8 +1281,7 @@ def bind_to_new_message(c: Cardinal, e: NewMessageEvent) -> None:
         return
     if msg.author_id == c.account.id:
         return
-                                                                         
-                                                                        
+
     if "мошенник" in text.lower() and "правил" in text.lower():
         return
 
@@ -1085,6 +1298,9 @@ def bind_to_new_message(c: Cardinal, e: NewMessageEvent) -> None:
         _cmd_status_buyer(c, chat_id, username, smm_id_arg)
         return
 
+    if chat_id not in pending_confirmations and _handle_awaiting_decision(c, chat_id, text):
+        return
+
     if len(parts) == 2 and parts[0].lower() == "!рефилл":
         _cmd_refill_buyer(c, chat_id, parts[1])
         return
@@ -1092,11 +1308,56 @@ def bind_to_new_message(c: Cardinal, e: NewMessageEvent) -> None:
     if chat_id in pending_confirmations:
         order = pending_confirmations[chat_id]
         lot = order.get("lot", {})
-        awaiting_answer = bool(lot.get("needs_answer")) and not order.get("answer")
+        needs_comments   = bool(lot.get("needs_custom_comments"))
+        comments         = order.get("comments")
+        collecting       = needs_comments and comments is not None and len(comments) < int(order.get("amount") or 0)
+        comments_ready   = needs_comments and comments is not None and len(comments) >= int(order.get("amount") or 0)
+        awaiting_answer  = bool(lot.get("needs_answer")) and not order.get("answer")
+        editing_idx      = order.get("editing_comment_idx")
 
-        if text.lower() in ("!да", "!yes") and not awaiting_answer:
+        if editing_idx is not None:
+            if text.strip().lower() in ("!отмена", "отмена", "cancel", "!cancel"):
+                order["editing_comment_idx"] = None
+                pending_confirmations[chat_id] = order
+                c.send_message(chat_id, f"👌 Комментарий #{editing_idx} оставлен без изменений.")
+                _ask_confirm(c, chat_id, order)
+            else:
+                comments[editing_idx - 1] = text
+                order["comments"] = comments
+                order["editing_comment_idx"] = None
+                pending_confirmations[chat_id] = order
+                c.send_message(chat_id, f"✅ Комментарий #{editing_idx} обновлён.")
+                _ask_confirm(c, chat_id, order)
+            return
+
+        if collecting:
+            comments.append(text)
+            order["comments"] = comments
+            pending_confirmations[chat_id] = order
+            if len(comments) >= int(order.get("amount") or 0):
+                _advance_order(c, chat_id, order)
+            return
+
+        if comments_ready:
+            m = re.match(r"^!редактировать\s+(\d+)$", text.strip(), re.IGNORECASE)
+            if m:
+                idx = int(m.group(1))
+                if 1 <= idx <= len(comments):
+                    order["editing_comment_idx"] = idx
+                    pending_confirmations[chat_id] = order
+                    c.send_message(
+                        chat_id,
+                        f"✏️ Текущий комментарий #{idx}:\n«{comments[idx - 1]}»\n\n"
+                        f"Пришлите новый текст, или !отмена, чтобы оставить как есть."
+                    )
+                else:
+                    c.send_message(chat_id, f"⚠️ Такого номера нет — всего комментариев: {len(comments)}.")
+                return
+
+        lower = text.strip().lower()
+        if lower in _YES_WORDS and not awaiting_answer:
             _place_order(c, chat_id, order)
-        elif text.lower() in ("!нет", "!no"):
+        elif lower in _NO_WORDS:
             _cancel_order(c, chat_id, order)
         elif awaiting_answer and text.strip().isdigit():
             order["answer"] = text.strip()
@@ -1116,10 +1377,6 @@ def bind_to_new_message(c: Cardinal, e: NewMessageEvent) -> None:
     if not buyer_pending:
         return
 
-                                                                       
-                                                                             
-                                                                           
-                                                                   
     still_valid = []
     for o in buyer_pending:
         state = _funpay_order_state(c, o.get("funpay_id"))
@@ -1165,9 +1422,19 @@ def bind_to_new_message(c: Cardinal, e: NewMessageEvent) -> None:
         c.send_message(chat_id, msg_text)
 
 def _advance_order(c: Cardinal, chat_id: int, order: dict) -> None:
-    """После получения ссылки — либо спрашиваем номер ответа (если услуга
-    этого требует, например «Опросы»), либо сразу переходим к подтверждению."""
     lot = order.get("lot", {})
+
+    if lot.get("needs_custom_comments"):
+        needed = int(order.get("amount") or 0)
+        if order.get("comments") is None:
+            order["comments"] = []
+            pending_confirmations[chat_id] = order
+            c.send_message(chat_id, render_template("ask_comments", quantity=needed))
+            return
+        if len(order["comments"]) < needed:
+
+            return
+
     if lot.get("needs_answer") and not order.get("answer"):
         c.send_message(chat_id, render_template("ask_answer"))
         return
@@ -1191,21 +1458,18 @@ def _ask_confirm(c: Cardinal, chat_id: int, order: dict) -> None:
     )
     if lot.get("needs_answer") and order.get("answer"):
         text += f"\n🔢 Номер ответа: {order['answer']}"
+    if lot.get("needs_custom_comments") and order.get("comments"):
+        comments = order["comments"]
+        preview = "\n".join(f"{i+1}. {t}" for i, t in enumerate(comments[:5]))
+        more = f"\n…и другие ({len(comments) - 5} ещё)" if len(comments) > 5 else ""
+        text += (
+            f"\n\n💬 Комментарии ({len(comments)} шт.):\n{preview}{more}\n\n"
+            f"Нужно исправить один из них? Пришлите:\n"
+            f"✏️ !редактировать <номер> — например: !редактировать 3"
+        )
     c.send_message(chat_id, text)
 
 def _funpay_order_state(cardinal: Cardinal, funpay_id: str) -> Optional[bool]:
-    """Перепроверяет актуальный статус заказа на FunPay прямо перед тем,
-    как потратить баланс SMM-панели.
-
-    Возвращает:
-      True  — заказ действительно оплачен и активен, можно выполнять
-      False — заказ уже не существует / возвращён / закрыт другим путём
-              (значит выполнять его НЕЛЬЗЯ — деньги уже не у нас)
-      None  — не удалось однозначно проверить (сбой API, неизвестный
-              статус) — в этом случае мы НЕ блокируем заказ, чтобы не
-              отказывать в реальных заказах из-за временных сбоёв FunPay,
-              но пишем предупреждение в лог.
-    """
     try:
         full = cardinal.account.get_order(str(funpay_id))
     except Exception as ex:
@@ -1220,14 +1484,58 @@ def _funpay_order_state(cardinal: Cardinal, funpay_id: str) -> Optional[bool]:
     status_name = getattr(status, "name", str(status)).upper()
 
     if "REFUND" in status_name:
+
         return False
     if status_name == "PAID":
+
         return True
     if status_name == "CLOSED":
-        return False
+
+        return True
 
     logger.warning(f"[SMMFlow] Заказ #{funpay_id}: неизвестный статус '{status_name}', выполняю на свой страх и риск")
     return None
+
+STOCK_MIN_THRESHOLD = 150000
+STOCK_REFILL_TO = 666666
+_STOCK_FIELD_CANDIDATES = ("amount", "available", "auto_delivery_amount", "count", "quantity")
+
+def _find_stock_field(lf) -> Optional[str]:
+    for candidate in _STOCK_FIELD_CANDIDATES:
+        if hasattr(lf, candidate):
+            return candidate
+    return None
+
+def _replenish_lot_stock(c: Cardinal, lot_id: str) -> None:
+    try:
+        lf = c.account.get_lot_fields(int(lot_id))
+    except Exception as e:
+        logger.warning(f"[SMMFlow] _replenish_lot_stock: не удалось получить поля лота {lot_id}: {e}")
+        return
+    if lf is None:
+        return
+
+    field = _find_stock_field(lf)
+    if field is None:
+        _notify_tg(c,
+            f"⚠️ Не удалось найти поле «Наличие» у лота {lot_id}\n"
+            f"Автопополнение количества для этого лота не работает — "
+            f"обновите его вручную на сайте."
+        )
+        return
+
+    try:
+        current = int(getattr(lf, field) or 0)
+    except (TypeError, ValueError):
+        return
+    if current >= STOCK_MIN_THRESHOLD:
+        return
+
+    setattr(lf, field, STOCK_REFILL_TO)
+    try:
+        c.account.save_lot(lf)
+    except Exception as e:
+        logger.warning(f"[SMMFlow] _replenish_lot_stock: не удалось сохранить лот {lot_id}: {e}")
 
 def _place_order(c: Cardinal, chat_id: int, order: dict) -> None:
     pending_confirmations.pop(chat_id, None)
@@ -1257,6 +1565,7 @@ def _place_order(c: Cardinal, chat_id: int, order: dict) -> None:
         int(order["amount"]),
         base_url=order.get("api_url", TWIBOOST_API_URL),
         answer_number=order.get("answer") if lot.get("needs_answer") else None,
+        comments=order.get("comments") if lot.get("needs_custom_comments") else None,
     )
 
     settings = load_settings()
@@ -1270,19 +1579,28 @@ def _place_order(c: Cardinal, chat_id: int, order: dict) -> None:
             "chat_id":    chat_id,
             "api_key":    order["api_key"],
             "api_url":    order.get("api_url", TWIBOOST_API_URL),
+            "service_id": int(lot["service_id"]),
             "link":       order["link"],
             "answer":     order.get("answer"),
+            "comments":   order.get("comments") if lot.get("needs_custom_comments") else None,
             "amount":     order["amount"],
             "price_rub":  order.get("price", 0.0),
             "svc_type":   lot.get("type", ""),
             "svc_name":   lot.get("name", ""),
             "tag":        order.get("tag", ""),
-            "funpay_id":  order["funpay_id"],
             "refill":     supports_refill,
             "created_at": order["created_at"],
             "status":     "pending",
+            "awaiting_action":  None,
+            "awaiting_remains": None,
+            "parent_smm_id": order.get("parent_smm_id"),
+            "root_smm_id":   order.get("root_smm_id", smm_id),
+            "delivered_before": order.get("delivered_before", 0),
         }
         save_active(active)
+
+        for lid in _lots_for_svc(order.get("tag", ""), order.get("svc_idx")):
+            _replenish_lot_stock(c, lid)
 
         refill_line = (
             f"\n♻️ Рефилл: !рефилл {smm_id}" if supports_refill
@@ -1290,8 +1608,6 @@ def _place_order(c: Cardinal, chat_id: int, order: dict) -> None:
         )
         earned = float(order.get("price", 0.0))
 
-                                                                      
-                                                           
         spent = None
         try:
             panel_status = SmmPanelApi.get_status(
@@ -1305,10 +1621,20 @@ def _place_order(c: Cardinal, chat_id: int, order: dict) -> None:
             logger.warning(f"[SMMFlow] Не удалось получить реальное списание для заказа {smm_id}: {ex}")
 
         if spent is None:
-                                                       
+
             spent = compute_cost_rub(lot, int(order["amount"]))
 
         profit = round(earned - spent, 4)
+
+        stats_record_order_created(
+            smm_id=smm_id,
+            funpay_id=order["funpay_id"],
+            buyer=order.get("buyer", ""),
+            svc_type=lot.get("type", "other"),
+            svc_label=f"{type_label(lot.get('type', ''))} {lot.get('name','')}".strip(),
+            earned=earned, spent=spent, profit=profit,
+        )
+
         c.send_message(chat_id, render_template(
             "order_created",
             service=type_label(lot.get('type', '')),
@@ -1324,17 +1650,18 @@ def _place_order(c: Cardinal, chat_id: int, order: dict) -> None:
         ))
 
         if settings.get("notify_new_order"):
+            margin = f" ({profit / earned * 100:.0f}%)" if earned else ""
             _notify_tg(c,
-                f"🟢 Новый заказ\n"
-                f"💰 Сумма: {format_price_rub(earned)} ₽\n"
-                f"📌 Услуга: {type_label(lot.get('type',''))} {lot.get('name','')}\n"
-                f"🔗 Ссылка: {order['link']}\n"
-                f"📃 Кол-во: {order['amount']}\n"
-                f"👤 {order.get('buyer','')}\n\n"
-                f"📉 Потрачено: {format_price_rub(spent)} ₽\n"
-                f"📈 Заработано: {format_price_rub(earned)} ₽\n"
-                f"🪎 Чистая прибыль: {format_price_rub(profit)} ₽\n\n"
-                f"📊 Статус: !статус {smm_id}{refill_line}"
+                f"🆕 Новый заказ #{order['funpay_id']}\n"
+                f"{_DIV}\n"
+                f"📦 Услуга: {type_label(lot.get('type',''))} {lot.get('name','')}\n"
+                f"🔢 Количество: {order['amount']} шт.\n"
+                f"👤 Покупатель: {order.get('buyer','')}\n"
+                f"💰 Сумма заказа: {format_price_rub(earned)} ₽\n"
+                f"💵 Себестоимость: {format_price_rub(spent)} ₽\n"
+                f"📈 Прибыль: {format_price_rub(profit)} ₽{margin}\n"
+                f"{_DIV}\n"
+                f"🕐 Время: {datetime.now().strftime('%H:%M')}"
             )
     else:
         err = smm_id or "Неизвестная ошибка"
@@ -1382,26 +1709,34 @@ def _cancel_order(c: Cardinal, chat_id: int, order: dict) -> None:
         pass
 
 def _cmd_status_buyer(c: Cardinal, chat_id: int, username: str, smm_id_arg: Optional[str]) -> None:
-    """Показывает статус заказа(-ов) покупателя.
-
-    Если у покупателя одновременно несколько активных заказов (например,
-    он оплатил ещё один, пока первый ещё выполняется) — не гадаем, какой
-    из них имелся в виду, а показываем список всех, чтобы заказы не
-    путались между собой. Каждый заказ там подписан своим Id и номером
-    заказа FunPay, ровно теми же, что покупатель уже видел в сообщении
-    "Заказ создан!".
-    """
     active = load_active()
 
     if smm_id_arg:
         entry = active.get(smm_id_arg)
+        live_id = smm_id_arg
+        if not entry:
+            for sid, e in active.items():
+                if str(e.get("root_smm_id")) == str(smm_id_arg):
+                    entry = e
+                    live_id = sid
+                    break
         if not entry:
             c.send_message(chat_id, f"❓ Заказ {smm_id_arg} не найден.")
             return
-        _send_status(c, chat_id, smm_id_arg, entry)
+        _send_status(c, chat_id, live_id, entry)
         return
 
-    buyer_orders = [(sid, e) for sid, e in active.items() if e.get("buyer") == username]
+    seen_roots = set()
+    buyer_orders = []
+    for sid, e in active.items():
+        if e.get("buyer") != username:
+            continue
+        root = e.get("root_smm_id", sid)
+        if root in seen_roots:
+            continue
+        seen_roots.add(root)
+        buyer_orders.append((sid, e))
+
     if not buyer_orders:
         c.send_message(chat_id, "❓ У вас нет активных заказов.")
         return
@@ -1413,9 +1748,10 @@ def _cmd_status_buyer(c: Cardinal, chat_id: int, username: str, smm_id_arg: Opti
 
     lines = []
     for sid, e in buyer_orders:
+        total_qty = e.get("delivered_before", 0) + int(e.get("amount", 0))
         lines.append(
-            f"Тип: {type_label(e.get('svc_type',''))} · Кол-во: {e.get('amount','—')}\n"
-            f"Id: {sid} · Заказ: #{e.get('funpay_id','—')}"
+            f"Тип: {type_label(e.get('svc_type',''))} · Кол-во: {total_qty}\n"
+            f"Id: {e.get('root_smm_id', sid)} · Заказ: #{e.get('funpay_id','—')}"
         )
     c.send_message(chat_id,
         "📋 У вас сейчас несколько активных заказов:\n"
@@ -1434,12 +1770,13 @@ def _send_status(c: Cardinal, chat_id: int, smm_id: str, entry: dict) -> None:
     st      = status.get("status", "?")
     remains = status.get("remains", "—")
     icon    = status_icon(st)
+    total_qty = entry.get("delivered_before", 0) + int(entry.get("amount", 0))
     c.send_message(chat_id, render_template(
         "status_reply",
         service=type_label(entry.get('svc_type', '')),
-        quantity=entry.get("amount", "—"),
+        quantity=total_qty,
         link=entry.get("link", ""),
-        order_id=smm_id,
+        order_id=entry.get("root_smm_id", smm_id),
         funpay_id=entry.get("funpay_id", ""),
         tag=entry.get("tag", ""),
         status=f"{icon} {st}",
@@ -1474,6 +1811,175 @@ def _cmd_refill_buyer(c: Cardinal, chat_id: int, smm_id: str) -> None:
         status="", remains="", buyer=entry.get("buyer", ""),
     ))
 
+def _resolve_smm_id_by_funpay(funpay_id: str, record: Any) -> Optional[str]:
+    smm_id = record.get("smm_id", "") if isinstance(record, dict) else ""
+    if smm_id:
+        return smm_id
+    s = load_stats()
+    for h in reversed(s.get("history", [])):
+        if h.get("funpay_id") == str(funpay_id):
+            return h.get("smm_id")
+    return None
+
+def _verify_unconfirmed(c: Cardinal) -> Tuple[list, float]:
+    data = load_unconfirmed()
+    if not data:
+        return [], 0.0
+
+    stats_cache = load_stats()
+    history_by_smm = {h.get("smm_id"): h for h in stats_cache.get("history", [])}
+
+    still_open = {}
+    report_ids = []
+    for funpay_id, record in data.items():
+        smm_id = _resolve_smm_id_by_funpay(funpay_id, record)
+
+        hist = history_by_smm.get(smm_id) if smm_id else None
+        if hist and hist.get("profit_applied"):
+            continue
+
+        try:
+            full = c.account.get_order(str(funpay_id))
+            status_name = getattr(getattr(full, "status", None), "name", "").upper()
+        except Exception:
+            still_open[funpay_id] = record
+            report_ids.append(funpay_id)
+            time.sleep(0.6)
+            continue
+
+        if status_name == "CLOSED":
+            if smm_id:
+                stats_confirm_order(smm_id)
+            time.sleep(0.6)
+            continue
+
+        if status_name == "REFUNDED":
+            if smm_id:
+                stats_finalize_order(smm_id, "cancelled")
+            time.sleep(0.6)
+            continue
+
+        still_open[funpay_id] = record
+        report_ids.append(funpay_id)
+        time.sleep(0.6)
+
+    save_unconfirmed(still_open)
+
+    expected_profit = 0.0
+    if report_ids:
+        stats_cache = load_stats()
+        history_by_smm = {h.get("smm_id"): h for h in stats_cache.get("history", [])}
+        for funpay_id, record in still_open.items():
+            smm_id = _resolve_smm_id_by_funpay(funpay_id, record)
+            hist = history_by_smm.get(smm_id) if smm_id else None
+            if hist and not hist.get("profit_applied"):
+                expected_profit += hist.get("profit", 0.0)
+
+    return report_ids, round(expected_profit, 2)
+
+def _mark_unconfirmed(funpay_id: str, smm_id: str) -> None:
+    data = load_unconfirmed()
+    data[str(funpay_id)] = {
+        "added_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "smm_id": str(smm_id),
+    }
+    save_unconfirmed(data)
+
+_RETRY_WORDS = {"!повторить", "повторить", "!retry", "retry", "!repeat", "repeat"}
+
+_self_refunded_ids: set = set()
+_self_refunded_lock = threading.Lock()
+
+def _handle_awaiting_decision(c: Cardinal, chat_id: int, text: str) -> bool:
+    lower = text.strip().lower()
+    if lower not in _RETRY_WORDS and lower not in _NO_WORDS:
+        return False
+
+    active = load_active()
+    target_id = None
+    for sid, e in active.items():
+        if e.get("chat_id") == chat_id and e.get("awaiting_action"):
+            target_id = sid
+            break
+    if target_id is None:
+        return False
+
+    entry  = active[target_id]
+    action = entry.get("awaiting_action")
+
+    if lower in _RETRY_WORDS:
+        qty = entry.get("awaiting_remains") or int(entry["amount"])
+        new_id = _retry_create_order(c, entry, qty)
+        if not new_id:
+            c.send_message(chat_id, "🔴 Не удалось повторить заказ. Обратитесь к продавцу.")
+            return True
+        new_entry = dict(entry)
+        new_entry["amount"] = qty
+        new_entry["status"] = "pending"
+        new_entry["awaiting_action"] = None
+        new_entry["awaiting_remains"] = None
+        if action == "partial":
+            delivered_now = int(entry["amount"]) - qty
+            new_entry["parent_smm_id"] = target_id
+            new_entry["delivered_before"] = entry.get("delivered_before", 0) + delivered_now
+        active.pop(target_id, None)
+        active[new_id] = new_entry
+        save_active(active)
+        c.send_message(chat_id, f"🔁 Заказ передан на повтор (#{new_id})")
+        return True
+
+    if action == "cancelled":
+        c.send_message(chat_id, render_template(
+            "order_cancelled_buyer",
+            funpay_id=entry.get("funpay_id", ""),
+        ))
+        with _self_refunded_lock:
+            _self_refunded_ids.add(entry.get("funpay_id", ""))
+        try:
+            c.account.refund(entry["funpay_id"])
+        except Exception:
+            pass
+        stats_finalize_order(entry.get("root_smm_id", target_id), "cancelled")
+        active.pop(target_id, None)
+        save_active(active)
+        return True
+
+    if action == "partial":
+        c.send_message(chat_id, "📨 Ваш запрос передан продавцу, ожидайте.")
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton("Перейти в чат", url=f"https://funpay.com/chat/?node={chat_id}"))
+        _notify_tg(c,
+            f"⚠️ Покупатель отказался от повтора по частичному заказу\n"
+            f"Заказ #{entry.get('funpay_id','')} · требуется решение вручную",
+            keyboard=kb
+        )
+        stats_finalize_order(
+            entry.get("root_smm_id", target_id), "partial",
+            ordered=entry.get("delivered_before", 0) + int(entry["amount"]),
+            remains=entry.get("awaiting_remains", 0),
+        )
+        active.pop(target_id, None)
+        save_active(active)
+        return True
+
+    return False
+
+def _retry_create_order(c: Cardinal, entry: dict, qty: int) -> Optional[str]:
+    if not entry.get("service_id"):
+        return None
+    new_id = SmmPanelApi.create_order(
+        entry["api_key"],
+        int(entry["service_id"]),
+        entry["link"],
+        qty,
+        base_url=entry.get("api_url", TWIBOOST_API_URL),
+        answer_number=entry.get("answer"),
+        comments=entry.get("comments"),
+    )
+    if not new_id or not new_id.isdigit():
+        return None
+    return new_id
+
 def _order_checker(c: Cardinal) -> None:
     while True:
         try:
@@ -1484,6 +1990,8 @@ def _order_checker(c: Cardinal) -> None:
 
             by_key: Dict[Tuple[str, str], List[str]] = {}
             for smm_id, entry in active.items():
+                if entry.get("awaiting_action"):
+                    continue
                 key = (entry["api_key"], entry.get("api_url", TWIBOOST_API_URL))
                 by_key.setdefault(key, []).append(smm_id)
 
@@ -1496,6 +2004,8 @@ def _order_checker(c: Cardinal) -> None:
                     if smm_id not in active:
                         continue
                     entry   = active[smm_id]
+                    if entry.get("awaiting_action"):
+                        continue
                     chat_id = entry["chat_id"]
 
                     if isinstance(result, str):
@@ -1508,48 +2018,82 @@ def _order_checker(c: Cardinal) -> None:
                         c.send_message(chat_id, render_template(
                             "order_done",
                             service=type_label(entry.get('svc_type', '')),
-                            quantity=entry["amount"],
+                            quantity=entry.get("delivered_before", 0) + int(entry["amount"]),
                             link=entry.get("link", ""),
-                            order_id=smm_id,
+                            order_id=entry.get("root_smm_id", smm_id),
                             funpay_id=entry.get("funpay_id", ""),
                             tag=entry.get("tag", ""),
                             status="completed",
                             remains="0",
                             buyer=entry.get("buyer", ""),
                         ))
-                        stats_update_status("completed")
+                        _mark_unconfirmed(entry.get("funpay_id", ""), entry.get("root_smm_id", smm_id))
+                        settings = load_settings()
+                        if settings.get("notify_order_done"):
+                            root_id = entry.get("root_smm_id", smm_id)
+                            total_qty = entry.get("delivered_before", 0) + int(entry["amount"])
+                            _notify_tg(c,
+                                f"✅ Заказ #{root_id} выполнен\n"
+                                f"{_DIV}\n"
+                                f"📦 {type_label(entry.get('svc_type',''))} × {total_qty}\n"
+                                f"👤 {entry.get('buyer','')}\n"
+                                f"{_DIV}\n"
+                                f"Ожидаем подтверждения от покупателя"
+                            )
                         to_delete.append(smm_id)
 
                     elif "cancel" in st or "fail" in st:
-                        c.send_message(chat_id, render_template(
-                            "order_cancelled",
-                            service=type_label(entry.get('svc_type', '')),
-                            quantity="", link="",
-                            order_id=smm_id,
-                            funpay_id=entry.get("funpay_id", ""),
-                            tag=entry.get("tag", ""),
-                            status=st, remains="", buyer=entry.get("buyer", ""),
-                        ))
-                        stats_update_status("cancelled")
-                        try:
-                            c.account.refund(entry["funpay_id"])
-                        except Exception:
-                            pass
-                        to_delete.append(smm_id)
+                        entry["awaiting_action"] = "cancelled"
+                        entry["awaiting_remains"] = None
+                        active[smm_id] = entry
+                        c.send_message(chat_id,
+                            f"❌ Заказ отменён провайдером\n{_DIV}\n"
+                            f"🆔 Заказ: #{entry.get('funpay_id','')}\n"
+                            f"{_DIV}\n\n"
+                            f"🔁 !повторить — попробовать выполнить заказ ещё раз\n"
+                            f"↩️ !нет — вернуть деньги за заказ"
+                        )
 
                     elif "partial" in st:
-                        remains = result.get("remains", "?")
-                        c.send_message(chat_id, render_template(
-                            "order_partial",
-                            service=type_label(entry.get('svc_type', '')),
-                            quantity=entry["amount"], link="",
-                            order_id=smm_id,
-                            funpay_id=entry.get("funpay_id", ""),
-                            tag=entry.get("tag", ""),
-                            status=st, remains=remains, buyer=entry.get("buyer", ""),
-                        ))
-                        stats_update_status("partial")
-                        to_delete.append(smm_id)
+                        remains = result.get("remains", "0")
+                        try:
+                            remains_i = int(float(remains))
+                        except (TypeError, ValueError):
+                            remains_i = 0
+
+                        if remains_i <= 0:
+                            c.send_message(chat_id, render_template(
+                                "order_done",
+                                service=type_label(entry.get('svc_type', '')),
+                                quantity=entry.get("delivered_before", 0) + int(entry["amount"]),
+                                link=entry.get("link", ""),
+                                order_id=entry.get("root_smm_id", smm_id),
+                                funpay_id=entry.get("funpay_id", ""),
+                                tag=entry.get("tag", ""),
+                                status="completed",
+                                remains="0",
+                                buyer=entry.get("buyer", ""),
+                            ))
+                            _mark_unconfirmed(entry.get("funpay_id", ""), entry.get("root_smm_id", smm_id))
+                            to_delete.append(smm_id)
+                            continue
+
+                        entry["awaiting_action"] = "partial"
+                        entry["awaiting_remains"] = remains_i
+                        active[smm_id] = entry
+                        total_qty = entry.get("delivered_before", 0) + int(entry["amount"])
+                        c.send_message(chat_id,
+                            f"⚠️ Заказ выполнен частично\n{_DIV}\n"
+                            f"📦 Услуга: {type_label(entry.get('svc_type', ''))}\n"
+                            f"🆔 Id: {entry.get('root_smm_id', smm_id)}\n"
+                            f"🆔 Заказ: #{entry.get('funpay_id', '')}\n"
+                            f"📉 Остаток: {remains_i}\n"
+                            f"{_DIV}\n"
+                            f"🔁 !повторить — довыполнить остаток\n"
+                            f"↩️ !нет — сообщить продавцу\n"
+                            f"{_DIV}\n"
+                            f"SMMFlow"
+                        )
 
             for smm_id in to_delete:
                 active.pop(smm_id, None)
@@ -1595,6 +2139,7 @@ def _main_menu_kb() -> InlineKeyboardMarkup:
         InlineKeyboardButton("📊 Статистика",    callback_data="sf_stats"),
         InlineKeyboardButton("🔧 Функции",       callback_data="sf_features"),
         InlineKeyboardButton("📋 Заказы",        callback_data="sf_orders"),
+        InlineKeyboardButton("✅ Выполненные",   callback_data="sf_unconfirmed"),
         InlineKeyboardButton("ℹ️ О плагине",     callback_data="sf_about"),
     )
     kb.row(InlineKeyboardButton("⬅️ Назад", callback_data=f"{CBT.EDIT_PLUGIN}:{UUID}:0"))
@@ -1680,6 +2225,21 @@ def init_commands(cardinal: Cardinal, *args):
                 )
                 bot.edit_message_text(txt, cid, mid, parse_mode="HTML", reply_markup=kb)
 
+            elif data.startswith("sf_togmanual_"):
+                tag = data[len("sf_togmanual_"):]
+                services = load_services()
+                svc = services.get(tag)
+                if not svc:
+                    bot.answer_callback_query(call.id, "Не найдено")
+                    return
+                svc["enabled"] = True
+                services[tag] = svc
+                save_services(services)
+                bot.answer_callback_query(call.id, "🟢 Аккаунт включён вручную", show_alert=True)
+                call.data = f"sf_svc_{tag}"
+                on_callback(call)
+                return
+
             elif data.startswith("sf_svc_") and not data.startswith("sf_svcplat_"):
                 tag = data[7:]
                 services = load_services()
@@ -1711,6 +2271,8 @@ def init_commands(cardinal: Cardinal, *args):
                     ))
                 kb.add(InlineKeyboardButton("➕ Добавить услугу",   callback_data=f"sf_add_lot_{tag}"))
                 kb.add(InlineKeyboardButton("⚙️ Мин. баланс",       callback_data=f"sf_setminbal_{tag}"))
+                if not svc.get("enabled", True):
+                    kb.add(InlineKeyboardButton("🔄 Включить вручную", callback_data=f"sf_togmanual_{tag}"))
                 kb.add(InlineKeyboardButton("🗑 Удалить аккаунт",   callback_data=f"sf_del_svc_{tag}"))
                 kb.add(InlineKeyboardButton("⬅️ Назад",             callback_data="sf_lots"))
 
@@ -1932,14 +2494,18 @@ def init_commands(cardinal: Cardinal, *args):
                 _tmp[uid] = {"tag": tag}
                 tg.set_state(cid, mid, uid, STATE_WAIT_SVC_URL)
 
+                site = svc.get("site") or site_from_url(svc.get("url", "")) or "сайте панели"
                 kb = InlineKeyboardMarkup()
                 kb.add(InlineKeyboardButton("❌ Отмена", callback_data=f"sf_svc_{tag}"))
                 bot.edit_message_text(
                     f"➕ <b>Добавление услуги</b>\n\n"
-                    f"Откройте <b>twiboost.com</b>, выберите нужную услугу\n"
-                    f"и отправьте её ссылку сюда.\n\n"
-                    f"<i>Пример:\n"
-                    f"https://twiboost.com/order/telegram/4767</i>",
+                    f"Откройте <b>{site}</b>, выберите нужную услугу\n"
+                    f"и отправьте её ссылку сюда — либо просто пришлите\n"
+                    f"числовой ID услуги в этой панели, если он вам известен.\n\n"
+                    f"<i>Пример ссылки:\n"
+                    f"https://{site}/order/telegram/4767\n\n"
+                    f"Пример ID:\n"
+                    f"4767</i>",
                     cid, mid, parse_mode="HTML", reply_markup=kb
                 )
 
@@ -2024,20 +2590,55 @@ def init_commands(cardinal: Cardinal, *args):
                     bot.answer_callback_query(call.id, "Сессия истекла, начните заново")
                     return
 
-                kb = InlineKeyboardMarkup(row_width=2)
-                kb.add(
-                    InlineKeyboardButton("✅ Да, нужен номер", callback_data=f"sf_saveans_{tag}_{svc_id}_{chosen_type}_yes"),
-                    InlineKeyboardButton("➖ Нет, не нужен",   callback_data=f"sf_saveans_{tag}_{svc_id}_{chosen_type}_no"),
-                )
-                kb.add(InlineKeyboardButton("❌ Отмена", callback_data=f"sf_svc_{tag}"))
-                bot.edit_message_text(
-                    f"🔢 <b>Нужен ли номер варианта ответа?</b>\n\n"
-                    f"<i>{s['name']}</i>\n\n"
-                    f"Некоторым услугам (например, «Опросы» / голосования) сервис накрутки\n"
-                    f"требует передать номер варианта, за который голосовать.\n\n"
-                    f"Если для этой услуги это не нужно — выбирайте «Нет».",
-                    cid, mid, parse_mode="HTML", reply_markup=kb
-                )
+                if chosen_type in ("poll", "vote"):
+
+                    kb = InlineKeyboardMarkup(row_width=2)
+                    kb.add(
+                        InlineKeyboardButton("✅ Да, нужен номер", callback_data=f"sf_saveans_{tag}_{svc_id}_{chosen_type}_yes"),
+                        InlineKeyboardButton("➖ Нет, не нужен",   callback_data=f"sf_saveans_{tag}_{svc_id}_{chosen_type}_no"),
+                    )
+                    kb.add(InlineKeyboardButton("❌ Отмена", callback_data=f"sf_svc_{tag}"))
+                    bot.edit_message_text(
+                        f"🔢 <b>Нужен ли номер варианта ответа?</b>\n\n"
+                        f"<i>{s['name']}</i>\n\n"
+                        f"Сервис накрутки может требовать передать номер варианта,\n"
+                        f"за который голосовать.\n\n"
+                        f"Если для этой услуги это не нужно — выбирайте «Нет».",
+                        cid, mid, parse_mode="HTML", reply_markup=kb
+                    )
+                elif chosen_type == "comment":
+
+                    kb = InlineKeyboardMarkup(row_width=2)
+                    kb.add(
+                        InlineKeyboardButton("✅ Да, кастомные", callback_data=f"sf_savecc_{tag}_{svc_id}_{chosen_type}_yes"),
+                        InlineKeyboardButton("➖ Нет, обычные",  callback_data=f"sf_savecc_{tag}_{svc_id}_{chosen_type}_no"),
+                    )
+                    kb.add(InlineKeyboardButton("❌ Отмена", callback_data=f"sf_svc_{tag}"))
+                    bot.edit_message_text(
+                        f"💬 <b>Кастомные комментарии?</b>\n\n"
+                        f"<i>{s['name']}</i>\n\n"
+                        f"Если сервис накрутки требует текст каждого комментария от\n"
+                        f"покупателя — выбирайте «Да». Тогда бот сам соберёт с покупателя\n"
+                        f"нужное количество комментариев по одному в сообщении.\n\n"
+                        f"Если комментарии генерируются сервисом сам — выбирайте «Нет».",
+                        cid, mid, parse_mode="HTML", reply_markup=kb
+                    )
+                else:
+                    _save_new_lot(tag, s, chosen_type, needs_answer=False, needs_custom_comments=False)
+                    _tmp.pop(uid, None)
+                    tg.clear_state(cid, uid)
+                    kb = InlineKeyboardMarkup(row_width=2)
+                    kb.add(
+                        InlineKeyboardButton("➕ Добавить ещё", callback_data=f"sf_add_lot_{tag}"),
+                        InlineKeyboardButton("🗂 Привязать лот", callback_data="sf_addlot"),
+                    )
+                    kb.add(InlineKeyboardButton("⬅️ К аккаунту",  callback_data=f"sf_svc_{tag}"))
+                    bot.edit_message_text(
+                        f"✅ <b>Услуга добавлена!</b>\n\n"
+                        f"📦 {type_label(chosen_type)} {s['name']}\n\n"
+                        f"<i>Теперь привяжите к ней лот FunPay через меню 🗂 Лоты.</i>",
+                        cid, mid, parse_mode="HTML", reply_markup=kb
+                    )
 
             elif data.startswith("sf_saveans_"):
                 rest = data[len("sf_saveans_"):]
@@ -2053,30 +2654,26 @@ def init_commands(cardinal: Cardinal, *args):
                     bot.answer_callback_query(call.id, "Сессия истекла, начните заново")
                     return
 
-                services = load_services()
-                svc = services.get(tag)
-                if svc:
-                    svc.setdefault("lots", []).append({
-                        "service_id":   s["service"],
-                        "type":         chosen_type,
-                        "name":         s["name"],
-                        "min":          s["min"],
-                        "max":          s["max"],
-                        "max_order":    None,
-                        "rate":         str(s["rate"]),
-                        "refill":       s.get("refill", False),
-                        "cancel":       s.get("cancel", False),
-                        "category":     s.get("category", ""),
-                        "platform":     extract_platform(s.get("category", "")),
-                        "currency":     svc.get("currency", "USD"),
-                        "needs_answer": needs_answer,
-                        "chk_rate":     str(s["rate"]),
-                        "chk_name":     s["name"],
-                        "chk_min":      s["min"],
-                        "chk_max":      s["max"],
-                        "chk_missing":  False,
-                    })
-                    save_services(services)
+                if chosen_type.startswith("c_"):
+
+                    _tmp[uid] = {**cache, "pending_needs_answer": needs_answer}
+                    kb = InlineKeyboardMarkup(row_width=2)
+                    kb.add(
+                        InlineKeyboardButton("✅ Да, кастомные", callback_data=f"sf_savecc_{tag}_{svc_id}_{chosen_type}_yes"),
+                        InlineKeyboardButton("➖ Нет, обычные",  callback_data=f"sf_savecc_{tag}_{svc_id}_{chosen_type}_no"),
+                    )
+                    kb.add(InlineKeyboardButton("❌ Отмена", callback_data=f"sf_svc_{tag}"))
+                    bot.edit_message_text(
+                        f"💬 <b>Кастомные комментарии?</b>\n\n"
+                        f"<i>{s['name']}</i>\n\n"
+                        f"Если сервис накрутки требует текст каждого комментария от\n"
+                        f"покупателя — выбирайте «Да», бот сам соберёт их с покупателя.\n"
+                        f"Если это не про комментарии вообще — выбирайте «Нет».",
+                        cid, mid, parse_mode="HTML", reply_markup=kb
+                    )
+                    return
+
+                _save_new_lot(tag, s, chosen_type, needs_answer=needs_answer, needs_custom_comments=False)
 
                 _tmp.pop(uid, None)
                 tg.clear_state(cid, uid)
@@ -2091,6 +2688,41 @@ def init_commands(cardinal: Cardinal, *args):
                 bot.edit_message_text(
                     f"✅ <b>Услуга добавлена!</b>\n\n"
                     f"📦 {type_label(chosen_type)} {s['name']}{answer_line}\n\n"
+                    f"<i>Теперь привяжите к ней лот FunPay через меню 🗂 Лоты.</i>",
+                    cid, mid, parse_mode="HTML", reply_markup=kb
+                )
+
+            elif data.startswith("sf_savecc_"):
+                rest = data[len("sf_savecc_"):]
+                rest2, yn = rest.rsplit("_", 1)
+                parts = rest2.split("_", 2)
+                tag         = parts[0]
+                svc_id      = int(parts[1])
+                chosen_type = parts[2] if len(parts) > 2 else "other"
+                needs_custom_comments = (yn == "yes")
+                cache = _tmp.get(uid, {})
+                s     = cache.get("picked_svc")
+                if not s:
+                    bot.answer_callback_query(call.id, "Сессия истекла, начните заново")
+                    return
+                needs_answer = bool(cache.get("pending_needs_answer", False))
+
+                _save_new_lot(tag, s, chosen_type, needs_answer=needs_answer, needs_custom_comments=needs_custom_comments)
+
+                _tmp.pop(uid, None)
+                tg.clear_state(cid, uid)
+
+                kb = InlineKeyboardMarkup(row_width=2)
+                kb.add(
+                    InlineKeyboardButton("➕ Добавить ещё", callback_data=f"sf_add_lot_{tag}"),
+                    InlineKeyboardButton("🗂 Привязать лот", callback_data="sf_addlot"),
+                )
+                kb.add(InlineKeyboardButton("⬅️ К аккаунту",  callback_data=f"sf_svc_{tag}"))
+                cc_line = "\n💬 Кастомные комментарии от покупателя" if needs_custom_comments else ""
+                answer_line = "\n🔢 Требует номер ответа" if needs_answer else ""
+                bot.edit_message_text(
+                    f"✅ <b>Услуга добавлена!</b>\n\n"
+                    f"📦 {type_label(chosen_type)} {s['name']}{cc_line}{answer_line}\n\n"
                     f"<i>Теперь привяжите к ней лот FunPay через меню 🗂 Лоты.</i>",
                     cid, mid, parse_mode="HTML", reply_markup=kb
                 )
@@ -2570,6 +3202,7 @@ def init_commands(cardinal: Cardinal, *args):
                     kb = InlineKeyboardMarkup(row_width=1)
                     flags = {
                         "notify_new_order": "🔔 Уведомление о новом заказе",
+                        "notify_order_done": "✅ Уведомление о выполнении",
                         "notify_error":     "🔔 Уведомление об ошибке",
                         "notify_balance":   "💰 Баланс при новом заказе",
                         "auto_refund":      "♻️ Автовозврат при ошибке",
@@ -2589,6 +3222,7 @@ def init_commands(cardinal: Cardinal, *args):
                 save_settings(settings)
                 flags = {
                     "notify_new_order": "🔔 Уведомление о новом заказе",
+                    "notify_order_done": "✅ Уведомление о выполнении",
                     "notify_error":     "🔔 Уведомление об ошибке",
                     "notify_balance":   "💰 Баланс при новом заказе",
                     "auto_refund":      "♻️ Автовозврат при ошибке",
@@ -2694,7 +3328,13 @@ def init_commands(cardinal: Cardinal, *args):
                 cancel  = s.get("cancelled", 0)
                 partial = s.get("partial", 0)
                 errors  = s.get("errors", 0)
-                rub     = s.get("total_rub", 0.0)
+
+                earned_today = stats_earned_for_range(1)
+                profit_today = stats_profit_for_range(1)
+                profit_week  = stats_profit_for_range(7)
+                profit_month = stats_profit_for_range(30)
+                earned_all   = stats_earned_for_range(None)
+                profit_all   = stats_profit_for_range(None)
 
                 by_type = s.get("by_type", {})
                 top = sorted(by_type.items(), key=lambda x: x[1], reverse=True)[:3]
@@ -2702,15 +3342,11 @@ def init_commands(cardinal: Cardinal, *args):
                     f"  {type_label(t)} — <b>{cnt}</b> шт." for t, cnt in top
                 ) or "  —"
 
-                daily = s.get("daily", {})
-                today = datetime.now().strftime("%Y-%m-%d")
-                today_cnt = daily.get(today, 0)
-                week_cnt = sum(
-                    v for d, v in daily.items()
-                    if d >= (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
-                )
-
                 kb = InlineKeyboardMarkup(row_width=2)
+                kb.add(
+                    InlineKeyboardButton("📜 История заказов", callback_data="sf_history"),
+                    InlineKeyboardButton("📤 Экспорт в CSV",    callback_data="sf_export_csv"),
+                )
                 kb.add(
                     InlineKeyboardButton("🔄 Обновить", callback_data="sf_stats"),
                     InlineKeyboardButton("🗑 Сбросить",  callback_data="sf_stats_reset"),
@@ -2718,29 +3354,141 @@ def init_commands(cardinal: Cardinal, *args):
                 kb.add(InlineKeyboardButton("⬅️ Назад", callback_data="sf_main"))
 
                 bot.edit_message_text(
-                    f"📊 <b>Статистика SMMFlow</b>\n\n"
-                    f"📦 Всего заказов: <b>{total}</b>\n"
+                    f"📊 <b>Статистика SMMFlow</b>\n"
+                    f"{_DIV}\n\n"
+                    f"📅 <b>Сегодня</b>\n"
+                    f"💰 Прибыль (валовая): <b>{format_price_rub(earned_today)} ₽</b>\n"
+                    f"📈 Чистая прибыль: <b>{format_price_rub(profit_today)} ₽</b>\n\n"
+                    f"🗓 <b>За неделю</b>\n"
+                    f"📈 Чистая прибыль: <b>{format_price_rub(profit_week)} ₽</b>\n\n"
+                    f"🗓 <b>За месяц</b>\n"
+                    f"📈 Чистая прибыль: <b>{format_price_rub(profit_month)} ₽</b>\n\n"
+                    f"♾ <b>За всё время</b>\n"
+                    f"💰 Прибыль (валовая): <b>{format_price_rub(earned_all)} ₽</b>\n"
+                    f"📈 Чистая прибыль: <b>{format_price_rub(profit_all)} ₽</b>\n\n"
+                    f"{_DIV}\n"
+                    f"🧾 Всего заказов: <b>{total}</b>\n"
                     f"✅ Выполнено: <b>{done}</b>\n"
                     f"⚠️ Частично: <b>{partial}</b>\n"
                     f"❌ Отменено: <b>{cancel}</b>\n"
                     f"🔴 Ошибок: <b>{errors}</b>\n\n"
-                    f"💵 Выручка: <b>{rub:.2f} ₽</b>\n\n"
-                    f"📅 Сегодня: <b>{today_cnt}</b> заказов\n"
-                    f"📆 За 7 дней: <b>{week_cnt}</b> заказов\n\n"
                     f"🏆 <b>Топ услуг:</b>\n{top_lines}",
                     cid, mid, parse_mode="HTML", reply_markup=kb
                 )
+
+            elif data == "sf_export_csv":
+                s = load_stats()
+                history = s.get("history", [])
+                if not history:
+                    bot.answer_callback_query(call.id, "История пуста — нечего экспортировать", show_alert=True)
+                    return
+                import csv, io
+                buf = io.StringIO()
+                writer = csv.writer(buf, delimiter=";")
+                writer.writerow([
+                    "Дата", "FunPay ID", "SMM ID", "Покупатель", "Тип",
+                    "Название", "Статус", "Получено ₽", "Потрачено ₽", "Прибыль ₽"
+                ])
+                for h in history:
+                    writer.writerow([
+                        h.get("created_at", ""), h.get("funpay_id", ""), h.get("smm_id", ""),
+                        h.get("buyer", ""), type_label(h.get("type", "")), h.get("label", ""),
+                        h.get("status", ""), h.get("earned", 0), h.get("spent", 0), h.get("profit", 0),
+                    ])
+                csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+                fname = f"smmflow_history_{datetime.now().strftime('%Y%m%d_%H%M')}.csv"
+                doc = io.BytesIO(csv_bytes)
+                doc.name = fname
+                bot.send_document(cid, doc, caption=f"📤 Экспорт истории заказов ({len(history)} шт.)")
+                bot.answer_callback_query(call.id)
 
             elif data == "sf_stats_reset":
                 save_stats({
                     "total_orders": 0, "completed": 0, "cancelled": 0,
                     "partial": 0, "errors": 0, "total_rub": 0.0,
-                    "by_type": {}, "daily": {},
+                    "total_profit": 0.0, "by_type": {}, "daily": {},
+                    "daily_earned": {}, "daily_profit": {}, "history": [],
                 })
                 bot.answer_callback_query(call.id, "✅ Статистика сброшена", show_alert=True)
                 call.data = "sf_stats"
                 on_callback(call)
                 return
+
+            elif data.startswith("sf_history"):
+                s = load_stats()
+                history = list(reversed(s.get("history", [])))
+                PAGE_SIZE = 5
+
+                page = 0
+                if data.startswith("sf_history_p_"):
+                    try:
+                        page = int(data.rsplit("_", 1)[-1])
+                    except Exception:
+                        page = 0
+
+                if not history:
+                    kb = InlineKeyboardMarkup()
+                    kb.add(InlineKeyboardButton("⬅️ Назад", callback_data="sf_stats"))
+                    bot.edit_message_text("📜 <b>История заказов пуста.</b>",
+                                         cid, mid, parse_mode="HTML", reply_markup=kb)
+                    return
+
+                total_pages = (len(history) - 1) // PAGE_SIZE + 1
+                page = max(0, min(page, total_pages - 1))
+                chunk = history[page * PAGE_SIZE: page * PAGE_SIZE + PAGE_SIZE]
+
+                lines = [f"📜 <b>История заказов</b>", _DIV, ""]
+                status_icons = {"completed": "✅", "cancelled": "❌", "partial": "⚠️", "pending": "🟡"}
+                for h in chunk:
+                    icon = status_icons.get(h.get("status", ""), "🟡")
+                    label = h.get("label") or type_label(h.get("type", ""))
+                    profit = h.get("profit", 0.0)
+                    sign = "+" if profit >= 0 else ""
+                    lines.append(
+                        f"🆔 #{h.get('smm_id','—')} · {h.get('created_at','—')}\n"
+                        f"📦 {label}\n"
+                        f"💰 {format_price_rub(h.get('earned',0))} ₽ · "
+                        f"📈 {sign}{format_price_rub(profit)} ₽ · {icon}\n"
+                    )
+                lines.append(_DIV)
+                lines.append(f"Страница {page + 1}/{total_pages}")
+
+                kb = InlineKeyboardMarkup(row_width=2)
+                nav = []
+                if page > 0:
+                    nav.append(InlineKeyboardButton("⬅️ Пред.", callback_data=f"sf_history_p_{page - 1}"))
+                if page < total_pages - 1:
+                    nav.append(InlineKeyboardButton("След. ➡️", callback_data=f"sf_history_p_{page + 1}"))
+                if nav:
+                    kb.row(*nav)
+                kb.add(InlineKeyboardButton("⬅️ Назад в статистику", callback_data="sf_stats"))
+
+                bot.edit_message_text("\n".join(lines), cid, mid, parse_mode="HTML", reply_markup=kb)
+
+            elif data == "sf_unconfirmed":
+                bot.answer_callback_query(call.id, "⏳ Проверяю заказы, пришлю результат отдельным сообщением")
+
+                def _run_unconfirmed_check():
+                    report_ids, expected_profit = _verify_unconfirmed(cardinal)
+                    kb2 = InlineKeyboardMarkup()
+                    kb2.add(InlineKeyboardButton("🔄 Обновить", callback_data="sf_unconfirmed"))
+                    kb2.add(InlineKeyboardButton("⬅️ Назад", callback_data="sf_main"))
+                    if not report_ids:
+                        bot.send_message(cid,
+                            "✅ <b>Проверка завершена</b>\n\n"
+                            "Выполненных, но не подтверждённых заказов нет.",
+                            parse_mode="HTML", reply_markup=kb2
+                        )
+                        return
+                    ids_text = " ".join(f"#{i}" for i in report_ids)
+                    bot.send_message(cid,
+                        f"✅ <b>Проверка завершена</b> ({len(report_ids)} шт.)\n\n"
+                        f"<code>{ids_text}</code>\n\n"
+                        f"💰 Ожидаемая прибыль: {format_price_rub(expected_profit)} ₽",
+                        parse_mode="HTML", reply_markup=kb2
+                    )
+
+                threading.Thread(target=_run_unconfirmed_check, daemon=True).start()
 
             elif data == "sf_orders":
                 active = load_active()
@@ -2999,6 +3747,7 @@ def init_commands(cardinal: Cardinal, *args):
                 "key":  key,
                 "provider": pid,
                 "url":  url,
+                "site": PROVIDERS.get(pid, {}).get("site") or site_from_url(url),
                 "tag":  tag,
                 "lots": [],
                 "enabled": True,
@@ -3105,24 +3854,35 @@ def init_commands(cardinal: Cardinal, *args):
         elif state == STATE_WAIT_SVC_URL:
             bot.delete_message(cid, message.message_id)
             tag = _tmp.get(uid, {}).get("tag", "")
-
-            m = re.search(r"twiboost\.com/order/[^/]+/(\d+)", txt)
-            if not m:
-                kb = InlineKeyboardMarkup()
-                kb.add(InlineKeyboardButton("❌ Отмена", callback_data=f"sf_svc_{tag}"))
-                bot.send_message(cid,
-                    "⚠️ Не удалось распознать ссылку.\n\n"
-                    "Пришлите ссылку в формате:\n"
-                    "<code>https://twiboost.com/order/telegram/4767</code>",
-                    parse_mode="HTML", reply_markup=kb
-                )
-                return
-
-            svc_id   = int(m.group(1))
             svc_data = load_services().get(tag)
             if not svc_data:
                 tg.clear_state(cid, uid)
                 bot.send_message(cid, "❌ Аккаунт не найден.")
+                return
+            site = svc_data.get("site") or site_from_url(svc_data.get("url", "")) or "панели"
+
+            svc_id = None
+            cleaned = txt.strip()
+            m = re.search(r"/(\d+)(?:[/?#].*)?$", cleaned)
+            if m:
+                svc_id = int(m.group(1))
+            elif cleaned.isdigit():
+                svc_id = int(cleaned)
+            else:
+                nums = re.findall(r"\d+", cleaned)
+                if nums:
+                    svc_id = int(nums[-1])
+
+            if svc_id is None:
+                kb = InlineKeyboardMarkup()
+                kb.add(InlineKeyboardButton("❌ Отмена", callback_data=f"sf_svc_{tag}"))
+                bot.send_message(cid,
+                    f"⚠️ Не удалось распознать ссылку или номер услуги.\n\n"
+                    f"Пришлите ссылку на услугу в панели <b>{site}</b>\n"
+                    f"(в конце ссылки должен быть номер услуги)\n"
+                    f"либо просто пришлите сам числовой ID услуги.",
+                    parse_mode="HTML", reply_markup=kb
+                )
                 return
 
             msg_w = bot.send_message(cid, "⏳ Получаю данные об услуге...")
@@ -3134,8 +3894,8 @@ def init_commands(cardinal: Cardinal, *args):
                 kb = InlineKeyboardMarkup()
                 kb.add(InlineKeyboardButton("❌ Отмена", callback_data=f"sf_svc_{tag}"))
                 bot.send_message(cid,
-                    f"❌ Услуга <code>#{svc_id}</code> не найдена в TwiBoost.\n"
-                    f"Проверьте ссылку и попробуйте снова.",
+                    f"❌ Услуга <code>#{svc_id}</code> не найдена в панели «{svc_data.get('name','')}».\n"
+                    f"Проверьте ссылку/ID и попробуйте снова.",
                     parse_mode="HTML", reply_markup=kb
                 )
                 return
@@ -3292,8 +4052,8 @@ def init_commands(cardinal: Cardinal, *args):
 
     all_callbacks = [
         "sf_main", "sf_lots", "sf_notifs", "sf_balance", "sf_about",
-        "sf_add_svc", "sf_orders", "sf_orders_refresh", "sf_features",
-        "sf_templates", "sf_stats", "sf_stats_reset", "sf_tpl_reset_all",
+        "sf_add_svc", "sf_orders", "sf_orders_refresh", "sf_unconfirmed", "sf_features",
+        "sf_templates", "sf_stats", "sf_stats_reset", "sf_tpl_reset_all", "sf_export_csv",
         "sf_mylots", "sf_addlot", "sf_setrate", "sf_lots_enable_all", "sf_lots_disable_all",
     ]
 
@@ -3301,6 +4061,7 @@ def init_commands(cardinal: Cardinal, *args):
         c.data in all_callbacks or
         c.data.startswith("sf_svc_") or
         c.data.startswith("sf_provider_") or
+        c.data.startswith("sf_togmanual_") or
         c.data.startswith("sf_del_svc_") or
         c.data.startswith("sf_add_lot_") or
         c.data.startswith("sf_lot_") or
@@ -3308,9 +4069,11 @@ def init_commands(cardinal: Cardinal, *args):
         c.data.startswith("sf_confirm_lot_") or
         c.data.startswith("sf_savesvc_") or
         c.data.startswith("sf_saveans_") or
+        c.data.startswith("sf_savecc_") or
         c.data.startswith("sf_tpl_") or
         c.data.startswith("sf_tog_") or
         c.data.startswith("sf_order_") or
+        c.data.startswith("sf_history") or
         c.data.startswith("sf_do_refill_") or
         c.data.startswith("sf_do_cancel_") or
         c.data.startswith("sf_viewlot_") or
@@ -3347,7 +4110,6 @@ def init_commands(cardinal: Cardinal, *args):
         tg.check_state(m.chat.id, m.from_user.id, STATE_SET_MAX_ORDER) or
         tg.check_state(m.chat.id, m.from_user.id, STATE_SET_RATE)
     ))
-
 
     tg.msg_handler(cmd_smmflow, commands=["smmflow"])
 
@@ -3389,26 +4151,64 @@ def _service_watch_checker(cardinal: Cardinal) -> None:
                         continue
                     r = remote_map.get(sid)
                     issues = []
+                    detail_lines = []
                     if r is None:
                         issues.append("Пропала услуга")
                     else:
                         cur_rate = str(r.get("rate", "")).strip()
                         base_rate = str(lot.get("chk_rate", lot.get("rate", ""))).strip()
-                        if cur_rate and base_rate and cur_rate != base_rate:
+                        rate_changed = False
+                        if cur_rate and base_rate:
+                            try:
+
+                                rate_changed = abs(float(cur_rate) - float(base_rate)) > 1e-9
+                            except (ValueError, TypeError):
+
+                                rate_changed = cur_rate != base_rate
+                        if rate_changed:
                             issues.append("Цена")
+                            try:
+                                cur_price_rub = rate_rub_per_one(cur_rate, svc.get("currency", "USD"))
+                                base_price_rub = rate_rub_per_one(base_rate, svc.get("currency", "USD"))
+                                detail_lines.append(
+                                    f"  💰 Цена: было <b>{base_price_rub} ₽</b> → стало <b>{cur_price_rub} ₽</b>"
+                                )
+                            except Exception:
+                                detail_lines.append(f"  💰 Цена: было <b>{base_rate}</b> → стало <b>{cur_rate}</b>")
                         cur_name = str(r.get("name", "")).strip()
                         base_name = str(lot.get("chk_name", lot.get("name", ""))).strip()
                         if cur_name and base_name and cur_name != base_name:
                             issues.append("Название")
+                            detail_lines.append(f"  📝 Название: было «{base_name}» → стало «{cur_name}»")
                         cur_min = r.get("min")
                         cur_max = r.get("max")
                         base_min = lot.get("chk_min", lot.get("min"))
                         base_max = lot.get("chk_max", lot.get("max"))
                         if cur_min is not None and base_min is not None and str(cur_min) != str(base_min):
                             issues.append("Лимиты")
+                            detail_lines.append(f"  📉 Мин. заказ: было <b>{base_min}</b> → стало <b>{cur_min}</b>")
                         elif cur_max is not None and base_max is not None and str(cur_max) != str(base_max):
                             issues.append("Лимиты")
+                            detail_lines.append(f"  📈 Макс. заказ: было <b>{base_max}</b> → стало <b>{cur_max}</b>")
                     if not issues:
+                        continue
+
+                    if r is None:
+                        bound = _lots_for_svc(tag, idx)
+                        disabled_now = []
+                        for lid in bound:
+                            cur_active = get_funpay_lot_active(cardinal, lid)
+                            if cur_active is True:
+                                if toggle_funpay_lot(cardinal, lid, False):
+                                    disabled_now.append(lid)
+                        _notify_tg(cardinal,
+                            f"🔴 Услуга пропала у провайдера\n\n"
+                            f"🔌 Аккаунт: «{svc.get('name','')}»\n"
+                            f"📦 Услуга: {lot.get('name','')}\n"
+                            f"Автоматически выключено лотов на FunPay: {len(disabled_now)} из {len(bound)}."
+                        )
+                        lot["chk_missing"] = True
+                        changed = True
                         continue
 
                     bound = _lots_for_svc(tag, idx)
@@ -3421,25 +4221,24 @@ def _service_watch_checker(cardinal: Cardinal) -> None:
                         "✅ Ок, ничего не делать",
                         callback_data=f"sf_watchack_{tag}_{idx}"
                     ))
+                    details_txt = "\n" + "\n".join(detail_lines) + "\n" if detail_lines else ""
                     _notify_tg(cardinal,
                         f"⚠️ SMM-панель изменила услугу\n\n"
                         f"🔌 Аккаунт: «{svc.get('name','')}»\n"
                         f"📦 Услуга: {lot.get('name','')}\n"
-                        f"🔧 Что изменилось: {', '.join(issues)}\n\n"
+                        f"🔧 Что изменилось: {', '.join(issues)}\n"
+                        f"{details_txt}\n"
                         f"Кнопка ниже отключит все привязанные к этой услуге лоты FunPay "
                         f"({len(bound)} шт.), чтобы не принимать заказы по устаревшим условиям, "
                         f"пока вы не проверите вручную.",
                         keyboard=kb
                     )
 
-                    if r is not None:
-                        lot["chk_rate"] = r.get("rate", lot.get("chk_rate"))
-                        lot["chk_name"] = r.get("name", lot.get("chk_name"))
-                        lot["chk_min"] = r.get("min", lot.get("chk_min"))
-                        lot["chk_max"] = r.get("max", lot.get("chk_max"))
-                        lot["chk_missing"] = False
-                    else:
-                        lot["chk_missing"] = True
+                    lot["chk_rate"] = r.get("rate", lot.get("chk_rate"))
+                    lot["chk_name"] = r.get("name", lot.get("chk_name"))
+                    lot["chk_min"] = r.get("min", lot.get("chk_min"))
+                    lot["chk_max"] = r.get("max", lot.get("chk_max"))
+                    lot["chk_missing"] = False
                     changed = True
             if changed:
                 save_services(services)
@@ -3462,21 +4261,43 @@ def _balance_checker(cardinal: Cardinal) -> None:
                 balance_val = bal[0] if str(bal[1]).upper() in ("RUB", "RUR", "₽") else usd_to_rub(bal[0])
                 bal_disp = f"{balance_val:.2f} ₽"
                 was_enabled = svc.get("enabled", True)
+
                 if balance_val < threshold and was_enabled:
                     svc["enabled"] = False
                     changed = True
+
+                    lots = load_lots()
+                    my_lot_ids = [lid for lid, e in lots.items() if e.get("svc_tag") == tag]
+                    disabled_now = []
+                    for lid in my_lot_ids:
+                        cur_active = get_funpay_lot_active(cardinal, lid)
+                        if cur_active is True:
+                            if toggle_funpay_lot(cardinal, lid, False):
+                                disabled_now.append(lid)
+                    svc["_auto_disabled_lots"] = disabled_now
+
                     _notify_tg(cardinal,
                         f"🔴 Аккаунт «{svc['name']}» отключён\n"
                         f"Баланс {bal_disp} ниже установленного лимита {threshold:.2f} ₽.\n"
-                        f"Новые заказы по нему приниматься не будут."
+                        f"Выключено лотов на FunPay: {len(disabled_now)} из {len(my_lot_ids)}."
                     )
+
                 elif balance_val >= threshold and not was_enabled:
                     svc["enabled"] = True
                     changed = True
+
+                    restored = []
+                    for lid in svc.get("_auto_disabled_lots", []):
+                        if toggle_funpay_lot(cardinal, lid, True):
+                            restored.append(lid)
+                    svc["_auto_disabled_lots"] = []
+
                     _notify_tg(cardinal,
                         f"🟢 Аккаунт «{svc['name']}» снова включён\n"
-                        f"Баланс {bal_disp} восстановлен выше лимита {threshold:.2f} ₽."
+                        f"Баланс {bal_disp} восстановлен выше лимита {threshold:.2f} ₽.\n"
+                        f"Включено обратно лотов на FunPay: {len(restored)}."
                     )
+
             if changed:
                 save_services(services)
         except Exception as ex:
@@ -3484,10 +4305,6 @@ def _balance_checker(cardinal: Cardinal) -> None:
         time.sleep(300)
 
 def _pending_checker(cardinal: Cardinal) -> None:
-    """Периодически перепроверяет заказы, ожидающие ссылку/подтверждение
-    от покупателя, и убирает те, что уже отменены/возвращены на FunPay
-    напрямую (мимо этого диалога) — чтобы бот не продолжал спрашивать
-    ссылку или "!да/!нет" по заказу, которого по факту уже нет."""
     while True:
         try:
             pending = load_pending()
@@ -3534,5 +4351,6 @@ def checkbox(cardinal: Cardinal):
 BIND_TO_PRE_INIT    = [init_commands]
 BIND_TO_POST_INIT   = [checkbox]
 BIND_TO_NEW_ORDER   = [bind_to_new_order]
+BIND_TO_ORDER_STATUS_CHANGED = [bind_to_order_status_changed]
 BIND_TO_NEW_MESSAGE = [bind_to_new_message]
 BIND_TO_DELETE      = None
